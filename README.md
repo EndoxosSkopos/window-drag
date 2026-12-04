@@ -1,0 +1,43 @@
+# Window Drag
+
+**A small Mac menu bar app for when dragging a window by its title bar stops working.** Drag an empty part of the title bar normally. No modifier key, visible strip, or open Terminal required in everyday use.
+
+Window Drag is a workaround, not a repair to macOS. It targets the symptom where an app still responds and its window can often be resized, but dragging the empty title area doesn't move it. It won’t make every part of every window draggable.
+
+## Install the source preview
+
+You’ll need a Mac with Apple’s Command Line Tools for Xcode. This preview builds on your Mac and is locally signed, not notarized.
+
+1. Download **Window-Drag-0.8.1-source.zip** from this project’s Releases (under Assets, not GitHub’s automatic “Source code” ZIP). Unzip it in Finder.
+2. If Window Drag is already running, choose **Quit Window Drag** from its menu bar icon. Quit any other title-bar drag workaround before testing.
+3. Double-click **Install Window Drag.command** in Finder. It builds and checks the app, installs it in **Applications**, and opens it. The installer uses Terminal only for setup. You can close Terminal when it’s done.
+4. For subsequent launches, open **Window Drag** from **Applications**. You don’t need to run the installer again.
+
+If the Mac is managed and blocks the installer, stop rather than overriding your organization’s controls.
+
+If you cloned the repo instead of downloading the release asset, open Terminal in the source folder and run `bash "./Install Window Drag.command"`.
+
+## Turn it on
+
+1. In **General**, select **Request Accessibility**. In **System Settings → Privacy & Security → Accessibility**, turn on **Window Drag**. Look for **Device Control and Data Access** if your version uses that label.
+2. Return to **General** and choose **Check Permission**. Once access is granted, select **Enable Title-Bar Dragging**.
+3. Click into an affected window, then drag from empty space beside its tabs or buttons. Don’t start on a tab, button, or resize edge.
+4. Window Drag lives in the menu bar and doesn’t add a running icon to the Dock, even when settings are open. Close settings to keep dragging active. Use the menu bar icon to reopen settings or turn dragging off. To stop the app, choose **Quit Window Drag** from that menu. **Start at Login** is optional.
+
+## Advanced and diagnostics
+
+- **Advanced:** Try the optional visible strip if an app’s empty title area isn’t recognized, or use a manual move for a one-off. The visible strip is off by default.
+- **Diagnostics:** Use **Copy Diagnostics** if dragging stops. The **Title-bar listener** and **Last title-bar result** lines tell you whether the listener was running and what happened on the last eligible attempt. The hover inspector is optional.
+- **After an update:** If access says it isn’t granted, quit Window Drag. In macOS Accessibility settings, check that the entry is for the installed **Applications → Window Drag.app**. If needed, remove only the stale Window Drag entry and add the installed copy, then reopen and check again.
+
+## Permission and privacy
+
+Accessibility lets Window Drag identify the affected window and move it. While enabled, it handles left-button mouse events to recognize a drag. It does not hook keyboard events, record window contents, or send diagnostics over the network. To stop it, choose **Quit Window Drag**. To revoke access, switch off Window Drag in macOS Accessibility settings.
+
+## Uninstall
+
+Turn off **Start at Login** if you enabled it, then choose **Quit Window Drag** from the menu bar. Move **Window Drag.app** from **Applications** to Trash and remove its entry in macOS Accessibility settings.
+
+## Report a problem
+
+Open an issue with your macOS version and build, the affected app and version, and whether a Finder window moves normally in the same session. If possible, compare the same affected window with Window Drag off and on. Paste the **Title-bar listener** and **Last title-bar result** lines from **Diagnostics**, after reviewing them. Please don’t include private window titles, screenshots of work, or system-wide logs.
