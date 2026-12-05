@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.9.0 - parallel drag controls
+
+- General has independent Title-Bar Dragging and Visible Drag Strip controls, both enabled by default after permission.
+- Drags starting on an interactive strip are routed exclusively to that strip.
+- Includes the tested Chrome narrow title-space rule, not the Teams-only trials. Use the visible strip in Teams.
+
+## 0.8.3 - Chrome narrow title-space trial
+
+- Consider narrow groups only on Chrome, at the right of the focused title band, with no exposed child elements or actions.
+- Leave the existing resize margins, tab and button role checks, and other apps unchanged.
+
+## 0.8.2 - private drag diagnostics build
+
+- Keep recent rejected drags separate from the last successful move and distinguish resize margins, skipped gestures, and group outcomes.
+- Clear logs and drag counters together. No new input capture, window titles, pointer coordinates, or network requests.
+- No change to title-bar admission or movement policy.
+
 ## 0.8.1 - menu-bar only
 
 - Keep accessory mode while settings are open so the app does not appear as a running Dock item.

@@ -47,7 +47,6 @@ final class Inspector: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var estimateItem: NSMenuItem!
     var inspectorScopeItem: NSMenuItem!
     var freezeItem: NSMenuItem!
-    var handleItem: NSMenuItem!
     struct WindowRow {
         let id: CGWindowID
         let pid: pid_t
@@ -101,7 +100,9 @@ final class Inspector: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var stripPreview: NSView!
     var displayColor: NSColor = NSColor(srgbRed: 0.14, green: 0.44, blue: 0.96, alpha: 1)
     var handleWasRequested = false
-    var restoreTitleAfterStrip = false
+    var stripStatus: NSTextField?
+    let titlePreference = "parallelTitleBarEnabled"
+    let stripPreference = "parallelVisibleStripEnabled"
     let prefs = UserDefaults.standard
     var isInstalled: Bool {
         Bundle.main.bundleIdentifier == "local.windowdrag.preview" &&
@@ -147,28 +148,35 @@ final class Inspector: NSObject, NSApplicationDelegate, NSWindowDelegate {
         details = NSMenuItem(title: "Inspector: no sampled element", action: nil, keyEquivalent: "")
         estimateItem = NSMenuItem()
         inspectorScopeItem = NSMenuItem()
-        handleItem = NSMenuItem()
         status.menu = menu
         if let hex = prefs.string(forKey: "dragColor"), let value = UInt32(hex, radix: 16) {
             displayColor = NSColor(srgbRed: CGFloat((value >> 16) & 255)/255,
                                    green: CGFloat((value >> 8) & 255)/255, blue: CGFloat(value & 255)/255, alpha: 1)
         }
-        titleDragRequested = prefs.bool(forKey: "titleDragEnabled")
-        handleWasRequested = !titleDragRequested && prefs.bool(forKey: "visibleFallbackEnabled")
-        restoreTitleAfterStrip = handleWasRequested && prefs.bool(forKey: "restoreTitleAfterStrip")
+        // The older preferences described mutually exclusive modes. New independent
+        // preferences start on and remember each choice after it is changed.
+        prefs.register(defaults: [titlePreference: true, stripPreference: true])
+        titleDragRequested = prefs.bool(forKey: titlePreference)
+        handleWasRequested = prefs.bool(forKey: stripPreference)
+        titleDrag.shouldDeferToStrip = { [weak self] point in
+            self?.stripOwnsGesture(at: point) ?? false
+        }
         titleDrag.identify = { [weak self] point in self?.titleDragTarget(at: point) }
         titleDrag.place = { [weak self] item, origin, pointer in
             self?.setTitleDragPosition(item, to: origin, pointer: pointer) ?? false
         }
+        titleDrag.failureDetail = { [weak self] in self?.titleDragDetail ?? "Drag result unavailable." }
         titleDrag.onStopped = { [weak self] reason in
-            self?.disableTitleDrag()
-            self?.report("Title-bar dragging paused: \(reason). To resume, enable it again.")
+            guard let self = self else { return }
+            if AXIsProcessTrusted() { self.disableTitleDrag() }
+            else { self.refreshTrust() }
+            self.report("Title-bar listener stopped: \(reason). The strip is independent.")
         }
         buildDashboard()
         refreshTrust()
         refreshLogin()
         trustTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.refreshTrust() }
-        if !titleDrag.running { showDashboard() }
+        if !titleDrag.running && handleTimer == nil { showDashboard() }
     }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         showDashboard()
@@ -227,7 +235,7 @@ final class Inspector: NSObject, NSApplicationDelegate, NSWindowDelegate {
         stack.addArrangedSubview(buttons)
     }
     func buildDashboard() {
-        let (win, stack) = makeWindow("Window Drag", width: 650, height: 595, minHeight: 455)
+        let (win, stack) = makeWindow("Window Drag", width: 650, height: 655, minHeight: 455)
         dashboard = win
         win.delegate = self
 
@@ -274,17 +282,12 @@ final class Inspector: NSObject, NSApplicationDelegate, NSWindowDelegate {
         titleDragStatus = label("Off", in: dragCard, secondary: true)
         _ = label("Start on empty title-bar space, beside the tabs or buttons. Closing this window leaves Window Drag running in the menu bar.", in: dragCard, secondary: true)
 
-        let loginCard = card("Startup", in: general)
-        loginSwitch = NSButton(checkboxWithTitle: "Start at Login", target: self, action: #selector(toggleLogin(_:)))
-        loginCard.addArrangedSubview(loginSwitch)
-        loginDetail = label("", in: loginCard, secondary: true)
-
-        let advanced = makePage(in: tabs, name: "Advanced")
-        let stripCard = card("Visible Strip", in: advanced)
-        _ = label("An optional fallback for windows whose title bar can’t be detected. It’s off by default.", in: stripCard, secondary: true)
+        let stripCard = card("Visible Drag Strip", in: general)
+        _ = label("Drag the colored strip on a window’s top edge. Useful in apps like Teams, even while title-bar dragging is on.", in: stripCard, secondary: true)
         dragSwitch = NSButton(checkboxWithTitle: "Use Visible Drag Strip", target: self, action: #selector(toggleFromDashboard(_:)))
         dragSwitch.state = handleWasRequested ? .on : .off
         stripCard.addArrangedSubview(dragSwitch)
+        stripStatus = label("", in: stripCard, secondary: true)
         let colorRow = NSStackView()
         colorRow.orientation = .horizontal; colorRow.alignment = .centerY; colorRow.spacing = 9
         colorRow.addArrangedSubview(NSTextField(labelWithString: "Strip color"))
@@ -299,6 +302,14 @@ final class Inspector: NSObject, NSApplicationDelegate, NSWindowDelegate {
         stripPreview.heightAnchor.constraint(equalToConstant: 5).isActive = true
         colorRow.addArrangedSubview(stripPreview)
         stripCard.addArrangedSubview(colorRow)
+
+
+        let loginCard = card("Startup", in: general)
+        loginSwitch = NSButton(checkboxWithTitle: "Start at Login", target: self, action: #selector(toggleLogin(_:)))
+        loginCard.addArrangedSubview(loginSwitch)
+        loginDetail = label("", in: loginCard, secondary: true)
+
+        let advanced = makePage(in: tabs, name: "Advanced")
 
         let movement = card("Manual Movement", in: advanced)
         _ = label("Choose a move, then focus the window you want within three seconds.", in: movement, secondary: true)
@@ -431,15 +442,19 @@ final class Inspector: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func refreshTrust() {
         let trusted = AXIsProcessTrusted()
         trustLabel?.stringValue = trusted ? "Accessibility granted to this copy" : "Accessibility not granted to this copy"
-        dragSwitch?.isEnabled = trusted
         if previousTrust != trusted {
             previousTrust = trusted
-            if !trusted { titleDrag.stop() }
-            if trusted && titleDragRequested && !titleDrag.running { _ = startTitleDrag() }
+            if trusted {
+                if titleDragRequested && !titleDrag.running { _ = startTitleDrag() }
+                if handleWasRequested && handleTimer == nil { startHandle() }
+            } else {
+                titleDrag.stop()
+                if handleTimer != nil { stopHandle() }
+                if timer != nil { stopInspector() }
+            }
             refreshTitleDragUI()
+            refreshStripUI()
             report(trusted ? "macOS reports Accessibility granted." : "macOS reports Accessibility not granted.")
-            if !trusted { if handleTimer != nil { stopHandle() }; if timer != nil { stopInspector() } }
-            if trusted && handleWasRequested && handleTimer == nil { startHandle() }
         }
         refreshLogin()
     }
@@ -449,22 +464,34 @@ final class Inspector: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
     @objc func copyLog() {
         let ver = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown"
+        let recentFailures = titleDrag.recentFailures.isEmpty
+            ? "Recent unhandled title-bar drags: none."
+            : "Recent unhandled title-bar drags (oldest first):\n- " + titleDrag.recentFailures.joined(separator: "\n- ")
         let summary = "Window Drag \(ver) (direct install)\nmacOS \(ProcessInfo.processInfo.operatingSystemVersionString)\n" +
             (AXIsProcessTrusted() ? "Accessibility: granted\n" : "Accessibility: not granted\n") +
             "Title-bar listener: \(titleDrag.running ? "running" : "off"); moved \(titleDrag.moved); unhandled drag attempts \(titleDrag.rejected).\n" +
+            "Visible drag strip: \(handleTimer != nil ? "on" : "off").\n" +
             "Last title-bar result: \(titleDragDetail)\n" +
+            recentFailures + "\n" +
+            "Hover inspector: \(timer != nil ? "on" : "off").\n" +
             discoverySummary + "\n" + lastExternalDiscovery + "\n" + diagnostics.joined(separator: "\n")
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(summary, forType: .string)
         report("Copied diagnostics. No window titles, contents or account paths included.")
     }
-    @objc func clearLog() { diagnostics.removeAll(); logView?.string = "" }
+    @objc func clearLog() {
+        diagnostics.removeAll()
+        titleDrag.clearDiagnostics()
+        titleDragDetail = "No qualifying drag sampled yet."
+        logView?.string = ""
+    }
     @objc func permission() {
         let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
         report(AXIsProcessTrustedWithOptions(options) ? "Accessibility granted" : "Enable Window Drag in System Settings")
     }
     func refreshMenuStatus() {
         if !AXIsProcessTrusted() { message?.title = "Accessibility needed" }
+        else if titleDrag.running && handleTimer != nil { message?.title = "Title-bar dragging and strip are on" }
         else if titleDrag.running { message?.title = "Title-bar dragging is on" }
         else if handleTimer != nil { message?.title = "Visible strip is on" }
         else { message?.title = "Dragging is off" }
@@ -633,43 +660,58 @@ final class Inspector: NSObject, NSApplicationDelegate, NSWindowDelegate {
         report("Copied app, role and geometry only")
     }
     func refreshTitleDragUI() {
-        let live = titleDrag.running
-        titleDragSwitch?.state = live ? .on : .off
-        titleDragSwitch?.isEnabled = AXIsProcessTrusted()
-        titleDragItem?.isEnabled = AXIsProcessTrusted()
-        titleDragItem?.title = live ? "Disable title-bar dragging" : "Enable title-bar dragging"
-        titleDragStatus?.stringValue = live ? "Running in the menu bar. No visible strip." : "Off. Enable it here or from the menu bar."
+        titleDragSwitch?.state = titleDragRequested ? .on : .off
+        titleDragItem?.title = titleDragRequested ? "Disable title-bar dragging" : "Enable title-bar dragging"
+        titleDragStatus?.stringValue = titleDrag.running ? "On. Use empty title-bar space."
+            : (titleDragRequested ? "Waiting for Accessibility." : "Off.")
+        refreshMenuStatus()
+    }
+    func refreshStripUI() {
+        dragSwitch?.state = handleWasRequested ? .on : .off
+        stripStatus?.stringValue = handleTimer != nil ? "On. Grab the colored strip to move a window."
+            : (handleWasRequested ? "Waiting for Accessibility." : "Off.")
         refreshMenuStatus()
     }
     func disableTitleDrag() {
         titleDrag.stop()
         titleDragRequested = false
-        prefs.set(false, forKey: "titleDragEnabled")
+        prefs.set(false, forKey: titlePreference)
         refreshTitleDragUI()
     }
     @discardableResult
     func startTitleDrag() -> Bool {
         guard AXIsProcessTrusted() else { return false }
-        handleWasRequested = false
-        restoreTitleAfterStrip = false
-        prefs.set(false, forKey: "restoreTitleAfterStrip")
-        prefs.set(false, forKey: "visibleFallbackEnabled")
-        if handleTimer != nil { stopHandle() }
         guard titleDrag.start() else {
             disableTitleDrag()
-            report("Could not start the mouse listener. The visible strip is still available.")
+            report("Could not start the title-bar listener. The strip setting was not changed.")
             return false
         }
-        titleDragRequested = true
-        prefs.set(true, forKey: "titleDragEnabled")
         refreshTitleDragUI()
-        report("Title-bar drag is running without an overlay.")
+        report("Title-bar listener is running.")
         return true
     }
     @objc func toggleTitleDrag() {
-        if titleDrag.running { disableTitleDrag(); report("Title-bar dragging turned off by its control."); return }
-        if !AXIsProcessTrusted() { refreshTitleDragUI(); report("Grant Accessibility before enabling title-bar drag."); return }
-        _ = startTitleDrag()
+        if titleDragRequested {
+            disableTitleDrag()
+            report("Title-bar dragging turned off.")
+        } else {
+            titleDragRequested = true
+            prefs.set(true, forKey: titlePreference)
+            if AXIsProcessTrusted() { _ = startTitleDrag() }
+            else { refreshTitleDragUI(); report("Title-bar dragging will start after Accessibility is granted.") }
+        }
+    }
+    func stripOwnsGesture(at point: CGPoint) -> Bool {
+        guard handleTimer != nil else { return false }
+        if drag != nil { return true }
+        guard let top = primaryTop() else { return false }
+        let screenPoint = CGPoint(x: point.x, y: top - point.y)
+        // No AX queries in this path. Rows are already clipped by strip discovery.
+        // Mirror fragments are not interactive and are not in this collection.
+        return strips.values.contains { strip in
+            let panel = strip.panel
+            return panel.isVisible && !panel.ignoresMouseEvents && panel.frame.contains(screenPoint)
+        }
     }
     func rejectTitleDrag(_ reason: String) -> TitleDragEngine.Start? {
         titleDragDetail = reason
@@ -684,8 +726,8 @@ final class Inspector: NSObject, NSApplicationDelegate, NSWindowDelegate {
             return rejectTitleDrag("No focused Accessibility window. Click the window first.")
         }
         guard let box = frame(win) else { return rejectTitleDrag("Focused window frame unavailable.") }
-        guard TitleBandPolicy.contains(point, in: box) else {
-            return rejectTitleDrag("Pointer started outside the title area.")
+        if let reason = TitleBandPolicy.exclusion(point, in: box) {
+            return rejectTitleDrag(reason)
         }
         var hit: AXUIElement?
         let desktop = AXUIElementCreateSystemWide()
@@ -704,8 +746,20 @@ final class Inspector: NSObject, NSApplicationDelegate, NSWindowDelegate {
             return rejectTitleDrag("Hit was not verified as empty title space (\(TitleBandPolicy.roleLabel(hitRole))).")
         }
         if hitRole == "AXGroup" {
-            guard let hitBox = frame(elementHit), hitBox.width >= 80, hitBox.contains(point) else {
-                return rejectTitleDrag("Title area group was too small or its frame was unavailable.")
+            guard let hitBox = frame(elementHit) else {
+                return rejectTitleDrag("Title area group frame unavailable (AXGroup).")
+            }
+            guard hitBox.contains(point) else {
+                return rejectTitleDrag("Press outside the reported title area group (AXGroup).")
+            }
+            if hitBox.width < 80 {
+                guard TitleBandPolicy.isNarrowChromeTitleSpace(bundleID: app.bundleIdentifier ?? "",
+                                                                point: point, group: hitBox, window: box) else {
+                    return rejectTitleDrag("Narrow AXGroup outside the verified Chrome edge area.")
+                }
+                if let reason = chromeNarrowGroupRejection(elementHit) {
+                    return rejectTitleDrag(reason)
+                }
             }
         }
         // Web-based chrome can expose a direct AXWindow link without a complete parent chain.
@@ -741,6 +795,29 @@ final class Inspector: NSObject, NSApplicationDelegate, NSWindowDelegate {
         guard isFocusedMovable(win) else { return rejectTitleDrag("Focused window is not movable.") }
         return TitleDragEngine.Start(window: win, pid: pid, origin: box)
     }
+    // A hit on the narrow Chrome spacer is not enough by itself. Require a passive
+    // leaf so a container with tabs, buttons or other children keeps native handling.
+    func chromeNarrowGroupRejection(_ group: AXUIElement) -> String? {
+        var childrenValue: CFTypeRef?
+        let childStatus = AXUIElementCopyAttributeValue(group, kAXChildrenAttribute as CFString, &childrenValue)
+        if childStatus == .success {
+            guard let children = childrenValue as? [AXUIElement], children.isEmpty else {
+                return "Chrome narrow group has child elements; left to Chrome."
+            }
+        } else if childStatus != .noValue {
+            return "Could not verify Chrome narrow group children (\(childStatus.rawValue))."
+        }
+        var actionValue: CFArray?
+        let actionStatus = AXUIElementCopyActionNames(group, &actionValue)
+        if actionStatus == .success {
+            guard let actions = actionValue as? [String], actions.isEmpty else {
+                return "Chrome narrow group has Accessibility actions; left to Chrome."
+            }
+        } else if actionStatus != .noValue && actionStatus != .actionUnsupported {
+            return "Could not verify Chrome narrow group actions (\(actionStatus.rawValue))."
+        }
+        return nil
+    }
     func setTitleDragPosition(_ candidate: TitleDragEngine.Start, to proposed: CGPoint, pointer: CGPoint) -> Bool {
         guard AXIsProcessTrusted(),
               NSWorkspace.shared.frontmostApplication?.processIdentifier == candidate.pid else {
@@ -758,33 +835,20 @@ final class Inspector: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return status == .success
     }
     @objc func toggleHandle() {
-        guard AXIsProcessTrusted() else { dragSwitch?.state = .off; report("Accessibility permission required"); return }
-        if handleTimer == nil {
-            restoreTitleAfterStrip = titleDragRequested
-            prefs.set(restoreTitleAfterStrip, forKey: "restoreTitleAfterStrip")
-            if titleDragRequested { disableTitleDrag() }
-            handleWasRequested = true
-            prefs.set(true, forKey: "visibleFallbackEnabled")
-            startHandle()
-            report(restoreTitleAfterStrip
-                   ? "Visible strip selected in Advanced. Title-bar dragging is paused until the strip is turned off."
-                   : "Visible strip selected in Advanced.")
-        } else {
-            handleWasRequested = false
-            prefs.set(false, forKey: "visibleFallbackEnabled")
-            stopHandle()
-            let shouldRestore = restoreTitleAfterStrip
-            restoreTitleAfterStrip = false
-            prefs.set(false, forKey: "restoreTitleAfterStrip")
-            if shouldRestore, startTitleDrag() { report("Visible strip turned off. Title-bar dragging resumed.") }
-            else { report("Visible strip turned off in Advanced.") }
-        }
+        handleWasRequested.toggle()
+        prefs.set(handleWasRequested, forKey: stripPreference)
+        if handleWasRequested && AXIsProcessTrusted() { startHandle() }
+        if !handleWasRequested { stopHandle() }
+        refreshStripUI()
+        if !handleWasRequested { report("Visible drag strip turned off.") }
+        else if !AXIsProcessTrusted() { report("Visible drag strip will start after Accessibility is granted.") }
+        else { report("Visible drag strip turned on.") }
     }
     func startHandle() {
         guard handleTimer == nil else { return }
-        handleItem.title = "Disable drag strip"; dragSwitch?.state = .on
         handleTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in self?.refreshHandle() }
         lastHandleReason = nil
+        refreshStripUI()
         refreshHandle()
     }
     func stopHandle() {
@@ -793,7 +857,7 @@ final class Inspector: NSObject, NSApplicationDelegate, NSWindowDelegate {
         clearDrag()
         for strip in strips.values { strip.panel.orderOut(nil) }
         strips.removeAll()
-        handleItem.title = "Enable drag strip"; dragSwitch?.state = .off
+        refreshStripUI()
     }
     func windowRows() -> [WindowRow] {
         guard let items = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
